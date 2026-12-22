@@ -104,17 +104,19 @@ void Get_N_at_Operator2(functionb<double>& Njc, int ops, const function1D<Number
 
 double Get_N_at_Operator3(int ops, const function1D<Number>& Trace, const Number& ms,
 			  const function2D<NState>& state_evolution_left, const function2D<NState>& state_evolution_right,
-			  const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster, long long istep)
+			  const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster,
+			  const vector<int>& traced, long long istep)
 {// This routine returns the value of operator N measured at an existing creation operator, which has index ops.
  // Operator N is inserted before t_s.
  // If we have diagram with the following configuration <...... psi^+(t_s) ........>
  // We evaluate the following quantity:   <...... psi^+(t_s)psi^+{a}(t_s)psi{b}(t_s) ........>/<...... psi^+(t_s) ........>
- // for two baths {a} and {b}, which have a common index ii.
+ // for two baths {a} and {b}, which have a common index ii. Only states in traced can have nonzero Trace.
   double Njc=0.0;
   static NState lstate(common::max_size,common::max_size), rstate(common::max_size,common::max_size);
   static function2D<double> M1(common::max_size,common::max_size), M2(common::max_size,common::max_size), M3(common::max_size,common::max_size);
   
-  for (int ist=0; ist<praStates.size(); ist++){
+  for (size_t i=0; i<traced.size(); i++){
+    int ist = traced[i];
     if (state_evolution_left[ist].size()>Operators.size()/* && state_evolution_right[ist].size()>Operators.size()*/){
       double Zi = (Trace[ist]/ms).dbl();
       if (fabs(Zi) < 1e-10) continue;

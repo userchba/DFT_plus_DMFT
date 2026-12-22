@@ -338,7 +338,7 @@ CFLAGS = \$(PFLAGS) \$(GSLINC) -D_TIME #-DAS -D_TIME #-fast -xAVX # -D_TIME #-D_
 FFLAGS = -O2  -free -no-prec-div -pc80 -qopenmp 
 
 GHEADERS = assert.h complex.h random.h sblas.h sfunction.h smesh.h sutil.h zeroin.h
-QHEADERS = common.h  inout.h intervals.h local.h matrixm.h mpi.h bcast.h number.h operators.h state.h stateim.h segment.h svdfunc.h tanmesh.h
+QHEADERS = common.h  inout.h intervals.h local.h matrixm.h mpi.h bcast.h number.h operators.h state.h stateim.h segment_states.h segment.h svdfunc.h tanmesh.h
 
 ctqmc : ctqmc.o SMatrix1.o 
 	ar -rc librutgers.a ctqmc.o SMatrix1.o

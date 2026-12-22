@@ -3,6 +3,11 @@
 
 void SortTimes(double t_start1, int fls1, double t_end1, int fle1, double t_start2, int fls2, double t_end2, int fle2, function1D<double>& tm, function1D<int>& op);
 
+struct OperatorChain{      // time ordered operators, and the time intervals in front of, between and after them
+  vector<int> op;          // 2*fl (creation) or 2*fl+1 (destruction)
+  vector<double> dt;       // dt.size()==op.size()+1
+};
+
 class NOperators{
 public:
   const ClusterData& cluster;           // this is reference to the information about the cluster atomic states (to the object containing that information)
@@ -11,7 +16,9 @@ public:
   function1D<int> index;                // Kinks are not stored in successive order due to efficiency reasons. Index is an array which sorts them according to their time.
   function1D<int> type;                 // is type 2*fl (for creation) or 2*fl+1 (for destruction) operator, where fl is the index of the operator type (for one band model either spin-up or spin-down)
   deque<int> Empty;                     // empty space in the container
-  function2D<double> Exps;              // contains factors : -dt*E_m
+  vector<double> dts;                   // time interval which ends at each kink. The last two entries are intervals up to beta in the current and in the trial configuration.
+  mutable function2D<double> Exps;      // contains factors : -dt*E_m. A row is computed when it is first requested, because the segment algorithm needs only dts.
+  mutable vector<char> Exps_ready;      // which rows of Exps are up to date
   function1D<int> tr_index;             // index for trial moves (not yet accepted moves)
   // Kinks are stored in this class for computing the local trace. They are also stored in the intervals class.
   // However, there are more intervals - as many as the number of independent baths. Sometimes we need to link
@@ -55,10 +62,13 @@ public:
   int mini(){return mini_;}
   int maxi(){return maxi_;}
 
-  const funProxy<double>& exp_(int it) const{ int itt = it<size() ? index[it] : index.size(); return Exps[itt]; }
-  const funProxy<double>& exp_last() const { return Exps[index.size()];}
-  const funProxy<double>& tr_exp_(int it) const { return Exps[tr_index[it]];}
-  const funProxy<double>& tr_exp_last() const { return Exps[index.size()+1];}
+  const funProxy<double>& exp_(int it) const{ int itt = it<size() ? index[it] : index.size(); return Exps_row(itt); }
+  const funProxy<double>& exp_last() const { return Exps_row(index.size());}
+  const funProxy<double>& tr_exp_(int it) const { return Exps_row(tr_index[it]);}
+  const funProxy<double>& tr_exp_last() const { return Exps_row(index.size()+1);}
+
+  void GetChain(OperatorChain& chain) const;
+  void GetTrialChain(OperatorChain& chain, int nsize) const;
 
   void GlobalFlipChange(const functionb<int>& gflip_fl, int ifa, int ifb);
   void GlobalFlipChange(const functionb<int>& gflip_fl, const function1D<pair<int,int> >& gflip_ifl);
@@ -71,6 +81,8 @@ public:
   void Resize(int newNmax);
   void ReleaseSomeTempMemory();
 private:
+  void SetInterval(int i, double dt){dts[i] = dt; Exps_ready[i] = false;}
+  const funProxy<double>& Exps_row(int i) const;
   void ChangeEntry(int isort, double time_, int type_, double dt, int new_place, function1D<int>& x_index, const IntervalIndex& p_ifl_);
   void Add(int op, double t, int& is, int& count, const IntervalIndex& iflx);
   int Remove(int to_remove);
@@ -81,7 +93,7 @@ private:
 
 inline NOperators::NOperators(int Nmax, const ClusterData& cluster_) :
   cluster(cluster_), time_order_sign(1), time(Nmax+2), index(Nmax), type(Nmax+2), Empty(Nmax),
-  Exps(Nmax+2,cluster.Enes.size()), tr_index(Nmax), p_ifl(Nmax+2)
+  dts(Nmax+2,0.0), Exps(Nmax+2,cluster.Enes.size()), Exps_ready(Nmax+2,false), tr_index(Nmax), p_ifl(Nmax+2)
 {
   for (int i=0; i<Nmax; i++) Empty[i]=i;
   /*
@@ -94,10 +106,39 @@ inline NOperators::NOperators(int Nmax, const ClusterData& cluster_) :
       Expn[Nmax](i,m) = -cluster.Ene(i,m)*common::beta;
   }
   */
-  for (int m=0; m<cluster.Enes.size(); m++){
-    Exps(Nmax,m) = -cluster.Enes[m]*common::beta;
-    //Exps(0,m) = -cluster.Enes[m]*common::beta;   // because we start from the atomic state
+  SetInterval(Nmax, common::beta);        // because we start from the atomic state
+}
+
+inline const funProxy<double>& NOperators::Exps_row(int i) const
+{
+  if (!Exps_ready[i]){
+    for (int m=0; m<cluster.Enes.size(); m++) Exps(i,m) = -cluster.Enes[m]*dts[i];
+    Exps_ready[i] = true;
   }
+  return Exps[i];
+}
+
+inline void NOperators::GetChain(OperatorChain& chain) const
+{
+  int nsize = size();
+  chain.op.resize(nsize);
+  chain.dt.resize(nsize+1);
+  for (int i=0; i<nsize; i++){
+    chain.op[i] = type[index[i]];
+    chain.dt[i] = dts[index[i]];
+  }
+  chain.dt[nsize] = dts[index.size()];
+}
+
+inline void NOperators::GetTrialChain(OperatorChain& chain, int nsize) const
+{
+  chain.op.resize(nsize);
+  chain.dt.resize(nsize+1);
+  for (int i=0; i<nsize; i++){
+    chain.op[i] = type[tr_index[i]];
+    chain.dt[i] = dts[tr_index[i]];
+  }
+  chain.dt[nsize] = dts[index.size()+1];
 }
 
 inline void NOperators::Resize(int newNmax)
@@ -118,10 +159,11 @@ inline void NOperators::Resize(int newNmax)
 
   Exps.resize_preserve(newNmax+2, cluster.Enes.size());   // contains factors : -dt*E_m
   Exps.resize_virtual(newNmax+2, cluster.Enes.size());
-  for (int m=0; m<cluster.Enes.size(); m++){// last entry should be moved to the end of the array by convention.
-    Exps(newNmax,m)   = Exps(Nmax,m);    // the last time interval up to beta
-    Exps(newNmax+1,m) = Exps(Nmax+1,m);// the same for the trial step
-  }
+  double dt_last = dts[Nmax], tr_dt_last = dts[Nmax+1];
+  dts.resize(newNmax+2);
+  Exps_ready.assign(newNmax+2,false);
+  SetInterval(newNmax, dt_last);         // the last time interval up to beta should be at the end of the array by convention
+  SetInterval(newNmax+1, tr_dt_last);    // the same for the trial step
   /*
   cout<<"sizes= "<<Exps.size_N()<<" "<<Exps.size_Nd()<<endl;
   for (int i=0; i<newNmax+2; i++){
@@ -242,7 +284,7 @@ inline void NOperators::ChangeEntry(int isort, double time_, int type_, double d
     }
   }
   */
-  for (int m=0; m<cluster.Enes.size(); m++) Exps(new_place,m) = -cluster.Enes[m]*dt;
+  SetInterval(new_place, dt);
 }
 
 
@@ -586,10 +628,8 @@ inline void NOperators::Add(int op, double t, int& is, int& count, const Interva
     }
   }
   */
-  for (int m=0; m<cluster.Enes.size(); m++){
-    Exps(index[is],m) = -cluster.Enes[m]*dt0;
-    Exps(istore,m) = -cluster.Enes[m]*dt1;
-  }
+  SetInterval(index[is], dt0);
+  SetInterval(istore, dt1);
 }
 
 inline int NOperators::Remove(int to_remove)
@@ -610,7 +650,7 @@ inline int NOperators::Remove(int to_remove)
       Expn[istore](i,m) = -cluster.Ene(i,m)*(t1-t0);
   }
   */
-  for (int m=0; m<cluster.Enes.size(); m++) Exps[istore][m] = -cluster.Enes[m]*(t1-t0);
+  SetInterval(istore, t1-t0);
   return count;
 }
 
@@ -659,15 +699,9 @@ inline void NOperators::TryAdd_basic(int which, int op, double t, int& is)
     }
   }
   */
-  for (int m=0; m<cluster.Enes.size(); m++){
-    Exps(tr_index[is],m) = -cluster.Enes[m]*dt0;
-    Exps(istore,m)       = -cluster.Enes[m]*dt1;
-  }
-  if (!last && which==0){
-    for (int m=0; m<cluster.Enes.size(); m++){
-      Exps(index.size()+1,m) = Exps(index.size(),m); // the last dt is now in Nmax+1 for trial step
-    }
-  }
+  SetInterval(tr_index[is], dt0);
+  SetInterval(istore, dt1);
+  if (!last && which==0) SetInterval(index.size()+1, dts[index.size()]); // the last dt is now in Nmax+1 for trial step
 }
 
 inline void NOperators::TryRemove_basic(int which, int to_remove)
@@ -708,9 +742,8 @@ inline void NOperators::TryRemove_basic(int which, int to_remove)
   }
   */
   
-  for (int m=0; m<cluster.Enes.size(); m++) Exps(istore,m) = -cluster.Enes[m]*(t1-t0);
-  if (!last && which==0)
-    for (int m=0; m<cluster.Enes.size(); m++) Exps(index.size()+1,m) = Exps(index.size(),m);
+  SetInterval(istore, t1-t0);
+  if (!last && which==0) SetInterval(index.size()+1, dts[index.size()]);
 }
 
 

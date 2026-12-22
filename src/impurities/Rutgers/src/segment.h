@@ -1,71 +1,81 @@
 // @Copyright 2007 Kristjan Haule
 // 
 
-double Segment_ComputeTryalExponentSum(function2D<NState>& state_evolution_left, int op_i, const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster, int dsize, long long istep)
-{
+double Segment_ExponentSum(const OperatorChain& chain, int op_i, const function2D<NState>& state_evolution_left, const function1D<NState>& praStates,
+			   const ClusterData& cluster, SegmentStates& states)
+{ // Logarithm of the trace of a chain which differs from the current one only at operator op_i and later.
   const int VACUUM = 0; // when superstate are indexed from 1, vacuum state is 0
-  int nsize = Operators.size()+dsize;
-  
-  static function1D<double> exp_sum(praStates.size());
-  
-  double smallest = -std::numeric_limits<double>::max();
-  for (int ist=0; ist<praStates.size(); ist++) exp_sum[ist]=smallest;
-    
+  const double smallest = -std::numeric_limits<double>::max();
+  const vector<int>& candidates = states.Candidates(chain);
+  static vector<double> exp_sum;
+  exp_sum.assign(candidates.size(), smallest);
+  int nsize = chain.op.size();
+
   double max_val=smallest;
-  for (int ist=0; ist<praStates.size(); ist++){
-    if (op_i>0 && (state_evolution_left[ist].size()<op_i)) continue;// this product matrix element is zero
-    
+  for (size_t i=0; i<candidates.size(); i++){
+    int ist = candidates[i];
+    // This product matrix element is zero. When pruned, all candidates survive and state_evolution_left is known only for some of them.
+    if (!states.pruned && op_i>0 && state_evolution_left[ist].size()<op_i) continue;
     int istate = praStates[ist].istate;  // istate index superstates from 1 (vacuum = 0)
-    bool survived=true;
     double survived_exp_sum=0.0;
     for (int ip=0; ip<nsize; ++ip) {
-      //survived_exp_sum += Operators.tr_exp_(ip)(istate,0); // for segments, there is only one exponent
-      survived_exp_sum += Operators.tr_exp_(ip)[istate-1]; // for segments, there is only one exponent
-
-      //cout<<"exp for "<<istate<<" = "<<Operators.tr_exp_(ip)[istate-1]<<endl;
-      
-      int iop = Operators.tr_typ(ip);
-      istate = cluster.Fi(iop, istate);
-      if (istate == VACUUM){
-        survived=false;
-        break;
-      }
+      survived_exp_sum += -cluster.Enes[istate-1]*chain.dt[ip]; // for segments, there is only one exponent
+      istate = cluster.Fi(chain.op[ip], istate);
+      if (istate == VACUUM) break;
     }
-    if (survived && istate==praStates[ist].istate){
-      //survived_exp_sum += Operators.tr_exp_last()(istate,0);
-      survived_exp_sum += Operators.tr_exp_last()[istate-1];
-      exp_sum[ist] = survived_exp_sum;
-      if (survived_exp_sum>max_val) max_val=survived_exp_sum;
-    }
+    if (istate!=praStates[ist].istate) continue;
+    survived_exp_sum += -cluster.Enes[istate-1]*chain.dt[nsize];
+    exp_sum[i] = survived_exp_sum;
+    if (survived_exp_sum>max_val) max_val=survived_exp_sum;
   }
+  if (max_val==smallest) return smallest;       // no state survived
   double dval=0.0;
-  for (int ist=0; ist<praStates.size(); ist++){
-    if (exp_sum[ist]-max_val > -300) dval += exp(exp_sum[ist]-max_val);
+  for (size_t i=0; i<exp_sum.size(); i++){
+    if (exp_sum[i]-max_val > -300) dval += exp(exp_sum[i]-max_val);
   }
   return max_val + log(dval);
 }
 
+double Segment_ComputeTryalExponentSum(const function2D<NState>& state_evolution_left, int op_i, const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster,
+				       SegmentStates& states, int dsize, long long istep)
+{
+  static OperatorChain chain;
+  Operators.GetTrialChain(chain, Operators.size()+dsize);
+  return Segment_ExponentSum(chain, op_i, state_evolution_left, praStates, cluster, states);
+}
+
+double Segment_ComputeTryalExponentSumForExchange(int ip_a, int ip_b, const function2D<NState>& state_evolution_left, const NOperators& Operators, const function1D<NState>& praStates,
+						  const ClusterData& cluster, SegmentStates& states, long long istep)
+{
+  static OperatorChain chain;
+  Operators.GetChain(chain);
+  swap(chain.op[ip_a], chain.op[ip_b]);
+  return Segment_ExponentSum(chain, min(ip_a,ip_b), state_evolution_left, praStates, cluster, states);
+}
 
 Number Segment_UpdateStateEvolution(function2D<NState>& state_evolution_left, int op_i, const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster,
-				    function1D<Number>& Trace, function2D<double>& Prob, long long istep)
-{
-  int npra = praStates.size();
-  int nsize = Operators.size();
-  for (int ist=0; ist<npra; ist++) Prob(ist,0) = 0.0;
-  
+				    function1D<Number>& Trace, function2D<double>& Prob, SegmentStates& states, long long istep)
+{ // Trace and Prob are kept zero for all states which are not in states.traced and states.occupied
+  static OperatorChain chain;
+  Operators.GetChain(chain);
+  int nsize = chain.op.size();
+  for (size_t i=0; i<states.occupied.size(); i++) Prob(states.occupied[i],0) = 0.0;
+  for (size_t i=0; i<states.traced.size(); i++) Trace[states.traced[i]] = 0;
+  states.traced = states.Candidates(chain);
+  states.occupied.clear();
+
   Number ms=0;
-  for (int ist=0; ist<npra; ist++){
-    Trace[ist]=0;
-    if (op_i>0 && (state_evolution_left[ist].size()<op_i)) continue;// this product matrix element is zero
+  for (size_t i=0; i<states.traced.size(); i++){
+    int ist = states.traced[i];
+    if (!states.pruned && op_i>0 && state_evolution_left[ist].size()<op_i) continue;// this product matrix element is zero
     int istate = praStates[ist].istate;  // istate index superstates from 1 (vacuum = 0)
     bool survived=true;
     double mantisa=1;
     double survived_exp_sum=0.0;
     int ip=0;
     for (; ip<nsize; ++ip){                     // go over the all operators
-      //survived_exp_sum += Operators.exp_(ip)(istate,0); // This is like Evolve
-      survived_exp_sum += Operators.exp_(ip)[istate-1]; // This is like Evolve
-      int iop = Operators.typ(ip);
+      survived_exp_sum += -cluster.Enes[istate-1]*chain.dt[ip]; // This is like Evolve
+      int iop = chain.op[ip];
       int new_istate = cluster.Fi(iop, istate);                 // This is the second part of apply
       state_evolution_left(ist,ip).istate=new_istate;
       if (new_istate == 0){
@@ -76,8 +86,7 @@ Number Segment_UpdateStateEvolution(function2D<NState>& state_evolution_left, in
       istate = new_istate;
     }
     if (survived && istate==praStates[ist].istate){
-      //survived_exp_sum += Operators.exp_last()(istate,0); // This is like Evolve
-      survived_exp_sum += Operators.exp_last()[istate-1]; // This is like Evolve
+      survived_exp_sum += -cluster.Enes[istate-1]*chain.dt[nsize]; // This is like Evolve
       Trace[ist] = Number(mantisa, survived_exp_sum);
       ms += Trace[ist];
       ip++;
@@ -86,17 +95,23 @@ Number Segment_UpdateStateEvolution(function2D<NState>& state_evolution_left, in
   }
 
   if (nsize==0){
-    for (int ist=0; ist<npra; ist++) Prob(ist,0) = cluster.P_atom(ist,0);
+    states.occupied = states.Thermal();
+    for (size_t i=0; i<states.occupied.size(); i++) Prob(states.occupied[i],0) = cluster.P_atom(states.occupied[i],0);
   }else{
-    for (int ist=0; ist<npra; ist++){
+    for (size_t i=0; i<states.traced.size(); i++){
+      int ist = states.traced[i];
       double weight_of_chain = divide(Trace[ist],ms);
       if (abs(weight_of_chain)<1e-10) continue;
       for (int ip=0; ip<nsize-1; ++ip){                     // go over the all operators
 	int istate = state_evolution_left(ist,ip).istate;
 	Prob(istate-1,0) += weight_of_chain*(Operators.t(ip+1)-Operators.t(ip))/common::beta;
+	states.occupied.push_back(istate-1);
       }
       Prob(ist,0) +=  weight_of_chain*(1-(Operators.t(nsize-1)-Operators.t(0))/common::beta);
+      states.occupied.push_back(ist);
     }
+    sort(states.occupied.begin(), states.occupied.end());
+    states.occupied.erase(unique(states.occupied.begin(), states.occupied.end()), states.occupied.end());
   }
   return ms;
 }
@@ -199,112 +214,6 @@ bool Segment_TryFlip(int iop_a, int iop_b, int op_a, double t_a, int op_b, doubl
     }
   }
   return one_survived;
-}
-
-bool ExponentSumForExhangeInside1(double& survived_exp_sum, int ist, int ip_a, int ip_b, const NOperators& Operators,
-				  const function1D<NState>& praStates, const ClusterData& cluster, long long istep)
-{
-  const int VACUUM = 0; // when superstate are indexed from 1, vacuum state is 0
-  int istate = praStates[ist].istate;  // istate index superstates from 1 (vacuum = 0)
-  survived_exp_sum=0.0;
-  for (int ip=0; ip<Operators.size(); ++ip){
-    //survived_exp_sum += Operators.exp_(ip)(istate,0); // for segments, there is only one exponent
-    survived_exp_sum += Operators.exp_(ip)[istate-1]; // for segments, there is only one exponent
-    int iop = Operators.typ(ip);
-    if (ip==ip_a) iop = Operators.typ(ip_b);
-    if (ip==ip_b) iop = Operators.typ(ip_a);
-    istate = cluster.Fi(iop, istate);
-    if (istate == VACUUM) return false;
-  }
-  if (istate==praStates[ist].istate){
-    //survived_exp_sum += Operators.exp_last()(istate,0);
-    survived_exp_sum += Operators.exp_last()[istate-1];
-    return true;
-  }
-  return false;
-}
-
-bool ExponentSumForExhangeInside2(double& exp_sum, bool& connects, int ist, int ip_1, int iop_1, int ip_2, int iop_2, const function1D<Number>& Trace,
-				   const function2D<NState>& state_evolution_left,
-				   const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster, long long istep)
-{
-  const int VACUUM = 0; // when superstate are indexed from 1, vacuum state is 0
-  int istate = (ip_1!=0) ? state_evolution_left(ist,ip_1-1).istate : praStates[ist].istate;
-  if (istate == VACUUM) return false;
-  exp_sum=0.0;
-  int iop = Operators.typ(ip_1);
-  istate = cluster.Fi(iop_1, istate);
-  if (istate == VACUUM) return false;
-  for (int ip=ip_1+1; ip<ip_2; ++ip){
-    //exp_sum += Operators.exp_(ip)(istate,0);
-    exp_sum += Operators.exp_(ip)[istate-1];
-    iop = Operators.typ(ip);
-    istate = cluster.Fi(iop, istate);
-    if (istate == VACUUM) return false;
-  }
-  //exp_sum += Operators.exp_(ip_2)(istate,0);
-  exp_sum += Operators.exp_(ip_2)[istate-1];
-  iop = Operators.typ(ip_2);
-  istate = cluster.Fi(iop_2, istate);
-  if (istate == VACUUM) return false;
-  
-  if (ip_1>0 && istate!=state_evolution_left(ist,ip_2).istate){
-    connects=true;
-    //cout<<istep<<" ERROR It should not happen ist="<<ist<<" istate="<<istate<<" istate'="<<state_evolution_left(ist,ip_2).istate<<" ip_1="<<ip_1<<" ip_2="<<ip_2<<" exp_sum="<<exp_sum<<endl;
-  }else{ connects=false;}
-  
-  return true;
-}
-
-
-
-
-double Segment_ComputeTryalExponentSumForExchange(int ip_a, int ip_b, const function1D<Number>& Trace, const function2D<NState>& state_evolution_left,
-						  const NOperators& Operators, const function1D<NState>& praStates, const ClusterData& cluster, long long istep)
-{
-  static function1D<double> exp_sum(praStates.size());
-  double smallest = -std::numeric_limits<double>::max();
-  for (int ist=0; ist<praStates.size(); ist++) exp_sum[ist]=smallest;
-
-  int ip_1 = min(ip_a,ip_b);
-  int ip_2 = max(ip_a,ip_b);
-  double max_val=smallest;
-  for (int ist=0; ist<praStates.size(); ist++){
-    double final_exp_sum=smallest;
-    bool can_do_it_fast=false;
-    if (ip_1>0){
-      if (state_evolution_left[ist].size()<ip_1) continue;// this product matrix element is zero
-      double old_exp_sum, new_exp_sum;
-      bool connects1, connects2;
-      bool old_survived = ExponentSumForExhangeInside2(old_exp_sum, connects1, ist, ip_1, Operators.typ(ip_1), ip_2, Operators.typ(ip_2), Trace, state_evolution_left, Operators, praStates, cluster, istep);
-      bool new_survived = ExponentSumForExhangeInside2(new_exp_sum, connects2, ist, ip_1, Operators.typ(ip_2), ip_2, Operators.typ(ip_1), Trace, state_evolution_left, Operators, praStates, cluster, istep);
-      if (new_survived && old_survived){
-	final_exp_sum = Trace[ist].exp_dbl()+new_exp_sum-old_exp_sum;
-	can_do_it_fast=true;
-      }else if (!new_survived && !old_survived){
-	final_exp_sum = smallest;
-	can_do_it_fast=true;
-      };
-    }
-    if (ip_1==0 || !can_do_it_fast){
-      double survived_exp_sum;
-      bool survived = ExponentSumForExhangeInside1(survived_exp_sum,ist,ip_a,ip_b,Operators,praStates,cluster,istep);
-      if (survived){
-	exp_sum[ist] = survived_exp_sum;
-	if (survived_exp_sum>max_val) max_val=survived_exp_sum;
-      }else{
-	exp_sum[ist] = smallest;
-      }
-    }else{
-      exp_sum[ist] =  final_exp_sum;
-      if (final_exp_sum>max_val) max_val=final_exp_sum;
-    }
-  }
-  double dval=0.0;
-  for (int ist=0; ist<praStates.size(); ist++){
-    if (exp_sum[ist]-max_val > -300) dval += exp(exp_sum[ist]-max_val);
-  }
-  return max_val + log(dval);
 }
 
 void Segment_Get_N_at_Operator2(functionb<double>& Njc, int ip, const function1D<Number>& Trace, const Number& ms, const function2D<NState>& state_evolution_left,

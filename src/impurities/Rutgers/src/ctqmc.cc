@@ -49,6 +49,7 @@
 #include "stateim.h"
 #include "hb1.h"
 #include "bathp.h"
+#include "segment_states.h"
 #include "segment.h"
 
 using namespace std;
@@ -76,6 +77,7 @@ public:
 private:  
   Number matrix_element;          // current matrix element due to local part of the system
   function1D<Number> Trace;       // current atomic trace (for computing average)
+  SegmentStates states;           // atomic states which contribute to the trace in the segment picture
   vector<double> detD;            // bath determinants
   
   mesh1D iom;                     // small imaginary frequency mesh on which local Green's function is manipulated
@@ -205,7 +207,9 @@ CTQMC<Rand>::CTQMC(Rand& rand_, ClusterData& cluster_, BathProb& BathP_, int Nma
 		   const vector<pair<double,double> >& ah, int nom, int nomv_, int nomb, int nOm_, int Ntau, double minM, double minD, bool IamMaster) :
   rand(rand_), cluster(cluster_), BathP(BathP_), intervals(common::N_ifl), Operators(Nmax, cluster),
   npraStates(cluster.nsize), state_evolution_left(cluster.nsize,Nmax), state_evolution_right(cluster.nsize,Nmax),state_evolution_copy(Nmax),
-  MD(common::N_ifl), TMD(common::N_ifl), Deltat(cluster.N_ifl), Trace(cluster.nsize), detD(common::N_ifl),
+  MD(common::N_ifl), TMD(common::N_ifl), Deltat(cluster.N_ifl), Trace(cluster.nsize),
+  states(cluster, common::Segment && !(common::SampleSusc && cluster.DOsize>0)), // generalized susceptibility needs evolution of all states
+  detD(common::N_ifl),
   svd(svd_), histogram(Nmax),
   Naver(0), observables(4), aver_observables(4),
   Prob(cluster.nsize,common::max_size), AProb(cluster.nsize,common::max_size),
@@ -1271,7 +1275,7 @@ void CTQMC<Rand>::Segment_Add_One_Kink(long long istep, int ifl)
 
   t_trial2.stop();
   t_trial3.start();
-  double exp_sum = Segment_ComputeTryalExponentSum(state_evolution_left,op_i,Operators, npraStates, cluster, 2,istep);
+  double exp_sum = Segment_ComputeTryalExponentSum(state_evolution_left,op_i,Operators, npraStates, cluster, states, 2,istep);
   double ms = fabs(divide( Number(1.0, exp_sum), matrix_element));
   bool Accept = (1-rand()) < ms*fabs(ratioD)*P_to_add;
   //double det = fabs(detD[ifl]*ratioD);
@@ -1288,7 +1292,7 @@ void CTQMC<Rand>::Segment_Add_One_Kink(long long istep, int ifl)
     pair<int,int> opt = Operators.Add_Cd_C(flse, t_start, flse, t_end,   IntervalIndex(ifl, nIntervals::cd, ipl.first), IntervalIndex(ifl, nIntervals::c, ipl.second));
     int op_i_ = min(opt.first, opt.second), op_f_ = max(opt.first, opt.second); // Changed March 2013
     // And updates state evolution for fast computation of Trace
-    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left,op_i,Operators,npraStates, cluster, Trace, Prob, istep);
+    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left,op_i,Operators,npraStates, cluster, Trace, Prob, states, istep);
     // Operators.sign() :  gives number of crossings + number of forward propagators (sign for the matrix element to bring it to original form)
     // sign_isie: gives permutation of columns and rows of the determinant to bring it to original form
     //
@@ -1406,7 +1410,7 @@ void CTQMC<Rand>::Segment_Remove_One_Kink(long long istep, int ifl)
   t_trial2.stop();
 
   t_trial3.start();
-  double exp_sum = Segment_ComputeTryalExponentSum(state_evolution_left,op_i,Operators, npraStates, cluster, -2,istep);
+  double exp_sum = Segment_ComputeTryalExponentSum(state_evolution_left,op_i,Operators, npraStates, cluster, states, -2,istep);
   double ms = fabs(divide( Number(1.0, exp_sum), matrix_element));
   bool Accept = 1-rand() < ms*fabs(ratioD)*P_to_remove;
   //double det = fabs(detD[ifl]*ratioD);
@@ -1417,7 +1421,7 @@ void CTQMC<Rand>::Segment_Remove_One_Kink(long long istep, int ifl)
     t_accept.start();
     Operators.Remove_C_Cd(ipe, ips);
     // And updates state evolution for fast computation of Trace
-    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left, op_i, Operators,npraStates, cluster, Trace, Prob, istep);
+    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left, op_i, Operators,npraStates, cluster, Trace, Prob, states, istep);
     if (!common::Qsvd) TMD[ifl].RemoveUpdate_Gf(MD[ifl], kn, is, ie, intervals[ifl], Mv);
     int sign_isie = 1-2*((is+ie)%2);
     int from_orig = Operators.sign()*sign_isie;
@@ -1472,7 +1476,7 @@ void CTQMC<Rand>::Segment_Move_A_Kink(long long istep, int ifl)
 
   t_trial3.start();
   double P_part = fabs(ratioD);
-  double exp_sum = Segment_ComputeTryalExponentSum(state_evolution_left,op_i,Operators, npraStates, cluster, 0,istep);
+  double exp_sum = Segment_ComputeTryalExponentSum(state_evolution_left,op_i,Operators, npraStates, cluster, states, 0,istep);
   double ms = fabs(divide( Number(1.0, exp_sum), matrix_element));
   bool Accept = 1-rand() < ms*P_part;
   //double det = fabs(detD[ifl]*ratioD);
@@ -1482,7 +1486,7 @@ void CTQMC<Rand>::Segment_Move_A_Kink(long long istep, int ifl)
   if (Accept && ms>ratio_minM && det>ratio_minD){
     t_accept.start();
     Operators.Move(ip_old, ip_new);
-    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left, op_i, Operators,npraStates, cluster, Trace, Prob, istep);
+    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left, op_i, Operators,npraStates, cluster, Trace, Prob, states, istep);
     int i_new = intervals[ifl].FindIndex(t_new, t_old, type);
     if (type==0) TMD[ifl].Move_start_UpdateMatrix(MD[ifl], kn, t_old, t_new, bfl, to_move, i_new, intervals[ifl]);
     else TMD[ifl].Move_end_UpdateMatrix(MD[ifl], kn, t_old, t_new, bfl, to_move, i_new, intervals[ifl]);
@@ -1587,7 +1591,7 @@ void CTQMC<Rand>::Segment_Exchange_Two_Intervals(long long istep)
     ip_a = Operators.FindIndex(op_a, t_a, ip_b, istep);
   }
 
-  double exp_sum = Segment_ComputeTryalExponentSumForExchange(ip_a,ip_b,Trace,state_evolution_left,Operators,npraStates,cluster,istep);
+  double exp_sum = Segment_ComputeTryalExponentSumForExchange(ip_a,ip_b,state_evolution_left,Operators,npraStates,cluster,states,istep);
   double ms = fabs(divide( Number(1.0, exp_sum), matrix_element));
   
   t_trial2.start();    
@@ -1612,7 +1616,7 @@ void CTQMC<Rand>::Segment_Exchange_Two_Intervals(long long istep)
   if (Accept && ms>ratio_minM && det_a>ratio_minD && det_b>ratio_minD){
     t_accept.start();
     Operators.ExchangeTwo(ip_a, ip_b);
-    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left, min(ip_a,ip_b), Operators,npraStates, cluster, Trace, Prob, istep);
+    Number new_matrix_element = Segment_UpdateStateEvolution(state_evolution_left, min(ip_a,ip_b), Operators,npraStates, cluster, Trace, Prob, states, istep);
     if (fabs(fabs(divide(new_matrix_element,Number(1,exp_sum)))-1)>1e-5){
       cerr<<"at istep "<<istep<<" ERROR Different matrix elements m_new="<<new_matrix_element.exp_dbl()<<" m_old="<<exp_sum<<endl;
     }
@@ -1959,7 +1963,8 @@ void CTQMC<Rand>::ComputeAverage(long long istep)
 
 
   deque<int> contrib;
-  for (int ist=0; ist<npraStates.size(); ist++){
+  for (size_t i=0; i<states.traced.size(); i++){
+    int ist = states.traced[i];
     // Checking which states do not contribute to trace
     // This was here before, but now I removed state_evolution!!
     //if (state_evolution_left[ist].size()<=Operators.size() || state_evolution_left[ist].last().istate!=npraStates[ist].istate) continue;
@@ -2064,7 +2069,10 @@ void CTQMC<Rand>::StoreCurrentStateFast(function1D<double>& aver_observables, lo
 {
 
   int trusign = gsign;
-  AProb.AddPart(Prob, trusign);
+  if (common::Segment)
+    for (size_t i=0; i<states.occupied.size(); i++) AProb(states.occupied[i],0) += Prob(states.occupied[i],0)*trusign;
+  else
+    AProb.AddPart(Prob, trusign);
   aver_observables.AddPart(observables, trusign);
   if (common::SampleTransitionP) AP_transition.AddPart(P_transition, trusign);
   for (int ifl=0; ifl<kaver.size(); ifl++) kaver[ifl] += intervals[ifl].size()/2*trusign;
@@ -2122,7 +2130,7 @@ void CTQMC<Rand>::StoreCurrentState(long long istep)
 	  int ifl = p_ifl.ifl; // type of bath
 	  int iis = intervals[ifl].index_s_1[p_ifl.in]; // which contructor
 	  if (fabs(intervals[ifl].time_s(iis)-Operators.t(ip))>1e-10) (*yout)<<"Times are different in StoreCurrentState t_interval="<<intervals[ifl].time_s(iis)<<" t_operators="<<Operators.t(ip)<<endl;
-	  double Njcs1 = Get_N_at_Operator3(ip,Trace,matrix_element,state_evolution_left,state_evolution_right,Operators,npraStates,cluster, istep);
+	  double Njcs1 = Get_N_at_Operator3(ip,Trace,matrix_element,state_evolution_left,state_evolution_right,Operators,npraStates,cluster, states.traced, istep);
 	  double nj_sign = Njcs1*trusign;
 	  
 	  //for (int ind=0; ind<cluster.N_baths(ifl); ind++){
@@ -2162,7 +2170,7 @@ void CTQMC<Rand>::StoreCurrentState(long long istep)
 	    int ifl = p_ifl.ifl; // type of bath
 	    int iis = intervals[ifl].index_s_1[p_ifl.in]; // which contructor
 	    if (fabs(intervals[ifl].time_s(iis)-Operators.t(ip))>1e-10) (*yout)<<"Times are different in StoreCurrentState t_interval="<<intervals[ifl].time_s(iis)<<" t_operators="<<Operators.t(ip)<<endl;
-	    Njcs1[ifl][iis] = Get_N_at_Operator3(ip,Trace,matrix_element,state_evolution_left,state_evolution_right,Operators,npraStates,cluster, istep);
+	    Njcs1[ifl][iis] = Get_N_at_Operator3(ip,Trace,matrix_element,state_evolution_left,state_evolution_right,Operators,npraStates,cluster, states.traced, istep);
 	  }
 	}
 	t_nj.stop();
@@ -2823,6 +2831,7 @@ bool CTQMC<Rand>::RetrieveStatus(int my_rank, long long istep)
       int op_f = max(opt.first, opt.second);
 
       Number new_matrix_element = UpdateStateEvolution(state_evolution_left, state_evolution_right, state_evolution_copy, op_i, op_f, Operators, npraStates, cluster, Trace, Prob, 2, istep, false);
+      states.SetAll();
 
       gsign *= sigP<0>(ratioD*Operators.sign());
       
@@ -2890,6 +2899,7 @@ void CTQMC<Rand>::GlobalFlip(long long istep)
       Operators.GlobalFlipChange(cluster.gflip_fl[iu], ifa, ifb);
       
       Number new_matrix_element = UpdateStateEvolution(state_evolution_left, state_evolution_right, state_evolution_copy, 0, Operators.size()-1, Operators, npraStates, cluster, Trace, Prob, 0, istep);
+      states.SetAll();
       if (fabs(fabs(divide(matrix_element_new,new_matrix_element))-1)>1e-6) {cerr<<"Matrix elements are not the same in global flip "<<matrix_element_new<<" "<<new_matrix_element<<endl;}
       
       swap(detD[ifa],detD[ifb]);
@@ -2956,6 +2966,7 @@ void CTQMC<Rand>::GlobalFlipFull(long long istep)
     Operators.GlobalFlipChange(cluster.gflip_fl[cluster.gflip_fl.size_N()-1], cluster.gflip_ifl);
       
     Number new_matrix_element = UpdateStateEvolution(state_evolution_left, state_evolution_right, state_evolution_copy, 0, Operators.size()-1, Operators, npraStates, cluster, Trace, Prob, 0, istep);
+    states.SetAll();
 
     if (fabs(fabs(divide(matrix_element_new,new_matrix_element))-1)>1e-6) {cerr<<"Matrix elements are not the same in global flip "<<matrix_element_new<<" "<<new_matrix_element<<endl;}
 
