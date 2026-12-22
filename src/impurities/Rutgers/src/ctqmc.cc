@@ -2705,7 +2705,7 @@ double CTQMC<Rand>::sample(long long max_steps)
   }
   //outv.close();
 
-  double succM=0, succAR;
+  double succM=0, succAR=0;
   for (int ifl=0; ifl<common::N_ifl; ifl++){
     succM += successfullM[ifl];
     succAR += successfullC[ifl];
