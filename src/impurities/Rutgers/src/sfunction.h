@@ -162,6 +162,7 @@ protected:
   T* data;
   funProxy<T> *f;
   int N0, Nd0, N, Nd;
+  void FreeStorage();
 public:
   function2D() : memory(NULL), N0(0), Nd0(0), N(0), Nd(0) {};
   function2D(int N_, int Nd_);
@@ -586,7 +587,7 @@ std::ostream& operator<<(std::ostream& stream, const functionb<T>& f)
 // funProxy ///////////////////////////////////////////////////////////////
 template <class T>
 inline void funProxy<T>::Initialize(int N_, T* f_)
-{
+{ // Also constructs the elements, they must not be constructed before
   this->N = this->N0 = N_;// this->f = f_;
   this->f = new (f_) T[N_];
 }
@@ -626,36 +627,33 @@ function2D<T>::function2D(int N_, int Nd_) : N0(N_), Nd0(Nd_), N(N_), Nd(Nd_)
   int offset = sizeof(funProxy<T>)*N0+HPoffset;
   data = reinterpret_cast<T*>(static_cast<char*>(memory)+offset);
   
-  // First call the default constructor on all newly allocated data
+  for (int i=0; i<N0; i++) f[i].Initialize(Nd0,data+i*Nd0);
+}
+
+template<class T>
+void function2D<T>::FreeStorage()
+{
+  if (memory==NULL) return;
+  // The elements can own memory themselves, for example in function2D<NState>
   for (int i=0; i<N0; i++)
     for (int j=0; j<Nd0; j++)
-      new(&data[i*Nd0+j])T;
-  
-  for (int i=0; i<N0; i++) f[i].Initialize(Nd0,data+i*Nd0);
+      data[i*Nd0+j].~T();
+  for (int i=0; i<N0; i++) f[i].~funProxy<T>();
+  operator delete(memory);
+  memory = NULL;
 }
 
 template<class T>
 function2D<T>::~function2D()
 {
-  if (memory!=NULL){
-    //cout << "And is now executing" <<endl;
-    for (int i=0; i<N0; i++) f[i].~funProxy<T>();
-    operator delete(memory);
-    memory = NULL;
-  }
+  FreeStorage();
   N0=Nd0=N=Nd=0;
 }
 
 template<class T>
 void function2D<T>::ReleaseMemory()
 {
-  //cout << "Release memory of function2D called with memory="<< memory<<endl;
-  if (memory!=NULL){
-    //cout << "And is now executing" <<endl;
-    for (int i=0; i<N0; i++) f[i].~funProxy<T>();
-    operator delete(memory);
-    memory = NULL;
-  }
+  FreeStorage();
   N0=Nd0=N=Nd=0;
 }
 
@@ -694,7 +692,7 @@ void function2D<T>::SetEqual(const function2D& m)
     for (int i=0; i<N; i++) memcpy(f[i].f, m.f[i].f, sizeof(T)*Nd);
   } else{
     int msize = sizeof(funProxy<T>)*m.N+sizeof(T)*m.Nd*m.N+HPoffset;
-    if (memory!=NULL) operator delete(memory);
+    FreeStorage();
     memory = operator new (msize);
     Assert(memory!=NULL,"Out of memory");
     N0 = m.N;
@@ -704,10 +702,6 @@ void function2D<T>::SetEqual(const function2D& m)
     f = new (memory) funProxy<T>[N0];
     int offset = sizeof(funProxy<T>)*N0+HPoffset;
     data = reinterpret_cast<T*>(static_cast<char*>(memory)+offset);
-    // First call the default constructor on all newly allocated data
-    for (int i=0; i<N0; i++)
-      for (int j=0; j<Nd0; j++)
-	new(&data[i*Nd0+j])T;
     for (int i=0; i<N0; i++)
       f[i].Initialize(Nd0, data+i*Nd0);
     
@@ -744,7 +738,7 @@ inline void function2D<T>::resize(int N_, int Nd_)
   if (N_>N0 || Nd_>Nd0){
     //    clog<<"Deleting function2D and resizing from "<<N0<<" "<<Nd0<<" to "<<N_<<" "<<Nd_<<std::endl;
     int msize = sizeof(funProxy<T>)*N_ +sizeof(T)*Nd_*N_+HPoffset;
-    operator delete(memory);
+    FreeStorage();
     memory = operator new (msize);
     Assert(memory!=NULL,"Out of memory");
     N = N0 = N_; Nd = Nd0 = Nd_;
@@ -752,10 +746,6 @@ inline void function2D<T>::resize(int N_, int Nd_)
     int offset = sizeof(funProxy<T>)*N+HPoffset;
     data = reinterpret_cast<T*>(static_cast<char*>(memory)+offset);
     for (int i=0; i<N; i++) f[i].Initialize(Nd, data+i*Nd);
-    // Next call the default constructor on all newly allocated data
-    for (int i=0; i<N_; i++)
-      for (int j=0; j<Nd_; j++)
-	new(&data[i*Nd_+j])T; 
   } else{
     N = N_; Nd = Nd_;
   }
@@ -797,6 +787,9 @@ inline void function2D<T>::resize_preserve(int N_, int Nd_)
       for (int j=0; j<Nd0; j++)
 	new_data[i*Nd_+j] = data[i*Nd0+j];
     
+    for (int i=0; i<N0; i++)
+      for (int j=0; j<Nd0; j++)
+	data[i*Nd0+j].~T();
     data = new_data;
     //N = N_;
     N0 = N_;
@@ -816,7 +809,7 @@ inline void function2D<T>::resize_clear(int N_, int Nd_)
   if ((N_>N0 || Nd_>Nd0) || (N_<N0-1 || Nd_<Nd0-1)){
     //    clog<<"Deleting function2D and resizing from "<<N0<<" "<<Nd0<<" to "<<N_<<" "<<Nd_<<std::endl;
     int msize = sizeof(funProxy<T>)*N_ +sizeof(T)*Nd_*N_+HPoffset;
-    operator delete(memory);
+    FreeStorage();
     memory = operator new (msize);
     Assert(memory!=NULL,"Out of memory");
     N = N0 = N_; Nd = Nd0 = Nd_;
@@ -824,10 +817,6 @@ inline void function2D<T>::resize_clear(int N_, int Nd_)
     int offset = sizeof(funProxy<T>)*N+HPoffset;
     data = reinterpret_cast<T*>(static_cast<char*>(memory)+offset);
     for (int i=0; i<N; i++) f[i].Initialize(Nd, data+i*Nd);
-    // Next call the default constructor on all newly allocated data
-    for (int i=0; i<N_; i++)
-      for (int j=0; j<Nd_; j++)
-	new(&data[i*Nd_+j])T; 
   } else{
     N = N_; Nd = Nd_;
   }
