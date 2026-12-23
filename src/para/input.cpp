@@ -612,7 +612,7 @@ namespace DMFT
           std::strcmp("delta_sigma", key_str_lower.c_str())==0 ||
           std::strcmp("delta_rho", key_str_lower.c_str())==0 ||
           std::strcmp("mixing_step", key_str_lower.c_str())==0 ||
-          std::strcmp("hybrid_xc_coeff", key_str_lower.c_str())==0 )
+          std::strcmp("hyf_xc_alpha", key_str_lower.c_str())==0 )
         {;}
         else
         {
